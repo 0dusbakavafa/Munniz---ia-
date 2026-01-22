@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>munniz · GPT off-line</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- Phosphor Icons -->
+<script src="https://unpkg.com/@phosphor-icons/web"></script>
+
+<style>
+:root{
+  --glass: rgba(255,255,255,.075);
+  --blur: 32px;
+  --accent: #ffffff;
+  --line: rgba(255,255,255,.25);
+  --glow: 0 0 22px rgba(255,255,255,.6);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  height:100vh;
+  background:radial-gradient(circle at top, #141414 0%, #000 65%);
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display",Helvetica,Arial,sans-serif;
+  display:flex;flex-direction:column;align-items:center;
+  padding:2rem 1rem;color:#fff;overflow:hidden;
+}
+#bg{position:fixed;inset:0;z-index:-1}
+header{width:100%;max-width:720px;text-align:center;margin-bottom:2rem}
+h1{
+  font-size:2.4rem;font-weight:700;letter-spacing:3px;
+  background:linear-gradient(90deg,#fff,#bfbfbf,#fff);
+  -webkit-background-clip:text;color:transparent;text-shadow:var(--glow)
+}
+.chat{
+  width:100%;max-width:720px;
+  background:linear-gradient(135deg,rgba(255,255,255,.14),rgba(255,255,255,.035));
+  backdrop-filter:blur(var(--blur));
+  border:1px solid rgba(255,255,255,.18);
+  border-radius:28px;
+  box-shadow:0 30px 80px rgba(0,0,0,.75), inset 0 0 0 1px rgba(255,255,255,.08);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+#out{
+  flex:1;padding:1.8rem 2rem;
+  font-size:1.05rem;line-height:1.6;
+  white-space:pre-wrap;overflow-y:auto;max-height:55vh;
+}
+.typing-cursor{
+  display:inline-block;width:8px;height:1.1em;
+  background:#fff;margin-left:4px;
+  animation:blink 1s infinite;vertical-align:bottom;
+}
+@keyframes blink{0%,50%{opacity:1}51%,100%{opacity:0}}
+.bar{
+  display:flex;align-items:center;gap:.8rem;
+  padding:1rem 1.5rem;background:rgba(0,0,0,.4);
+  border-top:1px solid rgba(255,255,255,.08);
+}
+textarea{
+  flex:1;resize:none;font-size:1.05rem;
+  padding:.95rem 1.2rem;border-radius:18px;
+  border:1px solid rgba(255,255,255,.14);
+  outline:none;background:rgba(255,255,255,.09);
+  color:#fff;caret-color:#fff;
+}
+textarea::placeholder{color:rgba(255,255,255,.45)}
+button{
+  display:flex;align-items:center;justify-content:center;
+  padding:.9rem 1.4rem;border:none;border-radius:18px;
+  background:#fff;color:#000;font-weight:600;
+  cursor:pointer;box-shadow:0 0 24px rgba(255,255,255,.45);
+  transition:.15s;
+}
+button:hover{box-shadow:0 0 34px rgba(255,255,255,.75)}
+button:active{transform:scale(.95)}
+button i{font-size:1.2rem}
+</style>
+</head>
+
+<body>
+
+<canvas id="bg"></canvas>
+
+<header><h1> ‎אַ </h1></header>
+
+<div class="chat">
+  <div id="out">1.0</div>
+  <div class="bar">
+    <textarea id="inp" placeholder="Digite algo…"></textarea>
+    <button id="go"><i class="ph ph-paper-plane-right"></i></button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.0/dist/ort.min.js"></script>
+
+<script>
+const MODEL_URL = 'https://huggingface.co/ceferisimo/tinypt-br/resolve/main/model.onnx';
+const VOCAB_URL = 'https://huggingface.co/ceferisimo/tinypt-br/resolve/main/vocab.json';
+const MERGE_URL = 'https://huggingface.co/ceferisimo/tinypt-br/resolve/main/merges.txt';
+let tokenizer, session;
+
+async function init(){
+  const [vocab, merge, buf] = await Promise.all([
+    fetch(VOCAB_URL).then(r=>r.json()),
+    fetch(MERGE_URL).then(r=>r.text()),
+    fetch(MODEL_URL).then(r=>r.arrayBuffer())
+  ]);
+  tokenizer = new GPT2Tokenizer(vocab, merge);
+  session = await ort.InferenceSession.create(buf);
+  document.getElementById('out').textContent = 'Pronto. Escreva e toque ▶';
+}
+
+class GPT2Tokenizer{
+  constructor(vocab, merges){
+    this.vocab = vocab;
+    this.inv = Object.fromEntries(Object.entries(vocab).map(([k,v])=>[v,k]));
+    this.bpeRanks = new Map();
+    merges.split('\n').slice(1).forEach((l,i)=>{
+      const [a,b] = l.split(' ');
+      this.bpeRanks.set(a+' '+b, i);
+    });
+  }
+  encode(text){
+    return [...text].map(c=>this.vocab[c] ?? this.vocab['<|unk|>']);
+  }
+  decode(ids){
+    return ids.map(i=>this.inv[i]||'').join('').replace(/Ġ/g,' ');
+  }
+}
+
+async function generate(){
+  const prompt = inp.value;
+  if(!prompt) return;
+  out.textContent = 'Pensando…';
+
+  let ids = tokenizer.encode(prompt);
+
+  for(let i=0;i<40;i++){
+    const tensor = new ort.Tensor(
+      'int64',
+      BigInt64Array.from(ids.map(BigInt)),
+      [1, ids.length]
+    );
+    const res = await session.run({input_ids:tensor});
+    const logits = res.logits.data;
+    const offset = (ids.length-1)*50257;
+
+    let max=-Infinity, next=0;
+    for(let j=0;j<50257;j++){
+      const v = logits[offset+j];
+      if(v>max){max=v;next=j;}
+    }
+    ids.push(next);
+    if(next===tokenizer.vocab['<|endoftext|>']) break;
+  }
+  typeText(tokenizer.decode(ids.slice(prompt.length)));
+}
+
+go.onclick = generate;
+init();
+
+function typeText(text){
+  out.textContent='';
+  let i=0;
+  const cursor=document.createElement('span');
+  cursor.className='typing-cursor';
+  out.appendChild(cursor);
+  const t=setInterval(()=>{
+    if(i<text.length){
+      cursor.before(text[i++]);
+      out.scrollTop=out.scrollHeight;
+    }else{cursor.remove();clearInterval(t);}
+  },18);
+}
+</script>
+
+<script>
+const c=document.getElementById('bg'),ctx=c.getContext('2d');
+let w,h,pts;
+function resize(){
+  w=c.width=innerWidth;h=c.height=innerHeight;
+  pts=Array.from({length:90},()=>({
+    x:Math.random()*w,y:Math.random()*h,
+    vx:(Math.random()-.5)*.35,vy:(Math.random()-.5)*.35
+  }));
+}
+addEventListener('resize',resize);resize();
+(function draw(){
+  ctx.clearRect(0,0,w,h);
+  for(let i=0;i<pts.length;i++){
+    const p=pts[i];p.x+=p.vx;p.y+=p.vy;
+    if(p.x<0||p.x>w)p.vx*=-1;
+    if(p.y<0||p.y>h)p.vy*=-1;
+    for(let j=i+1;j<pts.length;j++){
+      const q=pts[j],d=Math.hypot(p.x-q.x,p.y-q.y);
+      if(d<150){
+        ctx.strokeStyle=`rgba(255,255,255,${(1-d/150)*.25})`;
+        ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();
+      }
+    }
+  }
+  requestAnimationFrame(draw);
+})();
+</script>
+
+</body>
+</html>
